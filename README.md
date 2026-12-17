@@ -47,6 +47,14 @@ This tells GCC to generate stack usage files (.su) for each compilation unit.
 
 For puncover to evaluate these .su files the `--build_dir` option needs to point to the build folder of the firmware.
 
+The callgraph is extract by default via regular expressions on instructions, thus working with just an ELF file. This works for ARM and partially for RISC-V. Alternatively for those and any other architectures way, compile with GCC's `-fcallgraph-info=su,da` flag to generate `.ci` files and pass `--calls-from-ci` together with `--build-dir`:
+
+```bash
+puncover project.elf --build-dir ./build --calls-from-ci
+```
+
+This uses [`szuncover`](https://github.com/paulwuertz/szuncover) to parse `.ci` callgraph files and merges the extracted callgraph and stack usage data with the ELF function symbols.
+
 ### Report export and non-interactive usage
 
 To monitor firmware changes in CI it can be useful to run puncover and save a

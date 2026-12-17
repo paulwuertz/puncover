@@ -33,9 +33,16 @@ class FunctionStackReport(BaseModel):
     max_stack_size: int | MISSING = MISSING  # only present when user supplied a limit via :::
 
 
+class FunctionRef(BaseModel):
+    name: str
+    file: str | MISSING = MISSING
+
+
 class FunctionCall(BaseModel):
-    from_addr: int = Field(serialization_alias="from", alias="from", validation_alias="from")
-    to: int | MISSING = MISSING
+    from_fn: int | FunctionRef = Field(
+        serialization_alias="from", alias="from", validation_alias="from"
+    )
+    to: int | FunctionRef | MISSING = MISSING
     dynamic: bool
 
 
@@ -43,9 +50,9 @@ class FunctionSymbol(BaseModel):
     name: str
     file: str | MISSING = MISSING
     line: int | MISSING = MISSING
-    address: int
+    address: int | MISSING = MISSING
     section_index: int | MISSING = MISSING
-    size: int
+    size: int | MISSING = MISSING
     callers: list[FunctionCall] | MISSING = MISSING
     callees: list[FunctionCall] | MISSING = MISSING
     called_from_other_file: bool | MISSING = MISSING

@@ -7,11 +7,12 @@ from puncover.backtrace_helper import BacktraceHelper
 
 
 class Builder:
-    def __init__(self, collector, src_root):
+    def __init__(self, collector, src_root, calls_from_ci=False):
         self.files = {}
         self.collector = collector
         self.backtrace_helper = BacktraceHelper(collector)
         self.src_root = pathlib.Path(src_root)
+        self.calls_from_ci = calls_from_ci
 
     def store_file_time(self, path, store_empty=False):
         self.files[path] = 0 if store_empty else os.path.getmtime(path)
@@ -21,8 +22,12 @@ class Builder:
             self.store_file_time(f)
         self.collector.reset()
         self.collector.parse_elf(self.get_elf_path())
-        self.collector.enhance(self.src_root)
-        self.collector.parse_su_dir(self.get_su_dir())
+        self.collector.enhance(
+            self.src_root,
+            build_dir=self.get_build_dir(),
+            calls_from_ci=self.calls_from_ci,
+        )
+        self.collector.parse_su_dir(self.get_build_dir())
         self.build_call_trees()
 
     def needs_build(self):
@@ -37,7 +42,7 @@ class Builder:
         pass
 
     @abc.abstractmethod
-    def get_su_dir(self):
+    def get_build_dir(self):
         pass
 
     def build_call_trees(self):
@@ -47,14 +52,19 @@ class Builder:
 
 
 class ElfBuilder(Builder):
-    def __init__(self, collector, src_root, elf_file, su_dir):
-        Builder.__init__(self, collector, src_root if src_root else dirname(dirname(elf_file)))
+    def __init__(self, collector, src_root, elf_file, build_dir, calls_from_ci=False):
+        Builder.__init__(
+            self,
+            collector,
+            src_root if src_root else dirname(dirname(elf_file)),
+            calls_from_ci=calls_from_ci,
+        )
         self.store_file_time(elf_file, store_empty=True)
         self.elf_file = pathlib.Path(elf_file)
-        self.su_dir = su_dir
+        self.build_dir = build_dir
 
     def get_elf_path(self):
         return self.elf_file
 
-    def get_su_dir(self):
-        return self.su_dir
+    def get_build_dir(self):
+        return self.build_dir

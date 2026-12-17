@@ -33,12 +33,26 @@
     "FunctionCall": {
       "properties": {
         "from": {
-          "title": "From",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/FunctionRef"
+            }
+          ],
+          "title": "From"
         },
         "to": {
-          "title": "To",
-          "type": "integer"
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/FunctionRef"
+            }
+          ],
+          "title": "To"
         },
         "dynamic": {
           "title": "Dynamic",
@@ -50,6 +64,23 @@
         "dynamic"
       ],
       "title": "FunctionCall",
+      "type": "object"
+    },
+    "FunctionRef": {
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "file": {
+          "title": "File",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "FunctionRef",
       "type": "object"
     },
     "FunctionStackReport": {
@@ -150,9 +181,7 @@
         }
       },
       "required": [
-        "name",
-        "address",
-        "size"
+        "name"
       ],
       "title": "FunctionSymbol",
       "type": "object"

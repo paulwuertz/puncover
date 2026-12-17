@@ -176,10 +176,11 @@ class TestArguments(unittest.TestCase):
 
         with self._patched_main(test_args) as env:
             main()
-            # Verify create_builder was called with the su_dir (build_dir) argument
+            # Verify create_builder was called with the build_dir argument
             env.create_builder.assert_called_once()
             call_args = env.create_builder.call_args
-            self.assertEqual(call_args[1]["su_dir"], "/path/to/build")
+            self.assertEqual(call_args[1]["build_dir"], "/path/to/build")
+            self.assertFalse(call_args[1]["calls_from_ci"])
 
     def test_build_dir_hyphen_format(self):
         """Test that --build-dir argument works (hyphen format)."""
@@ -195,10 +196,68 @@ class TestArguments(unittest.TestCase):
 
         with self._patched_main(test_args) as env:
             main()
-            # Verify create_builder was called with the su_dir (build_dir) argument
+            # Verify create_builder was called with the build_dir argument
             env.create_builder.assert_called_once()
             call_args = env.create_builder.call_args
-            self.assertEqual(call_args[1]["su_dir"], "/path/to/build")
+            self.assertEqual(call_args[1]["build_dir"], "/path/to/build")
+            self.assertFalse(call_args[1]["calls_from_ci"])
+
+    def test_calls_from_ci_hyphen_format(self):
+        """Test that --calls-from-ci works with --build-dir."""
+        test_args = [
+            "puncover",
+            "--gcc_tools_base",
+            "/path/to/gcc",
+            "--elf_file",
+            "/path/to/file.elf",
+            "--build-dir",
+            "/path/to/build",
+            "--calls-from-ci",
+        ]
+
+        with self._patched_main(test_args) as env:
+            main()
+            env.create_builder.assert_called_once()
+            call_args = env.create_builder.call_args
+            self.assertEqual(call_args[1]["build_dir"], "/path/to/build")
+            self.assertTrue(call_args[1]["calls_from_ci"])
+
+    def test_calls_from_ci_underscore_format(self):
+        """Test that --calls_from_ci works with --build_dir."""
+        test_args = [
+            "puncover",
+            "--gcc_tools_base",
+            "/path/to/gcc",
+            "--elf_file",
+            "/path/to/file.elf",
+            "--build_dir",
+            "/path/to/build",
+            "--calls_from_ci",
+        ]
+
+        with self._patched_main(test_args) as env:
+            main()
+            env.create_builder.assert_called_once()
+            call_args = env.create_builder.call_args
+            self.assertEqual(call_args[1]["build_dir"], "/path/to/build")
+            self.assertTrue(call_args[1]["calls_from_ci"])
+
+    def test_calls_from_ci_requires_build_dir(self):
+        """Test that --calls-from-ci without --build-dir exits with an argument error."""
+        test_args = [
+            "puncover",
+            "--gcc_tools_base",
+            "/path/to/gcc",
+            "--elf_file",
+            "/path/to/file.elf",
+            "--calls-from-ci",
+        ]
+
+        with self._patched_main(test_args) as env:
+            with self.assertRaises(SystemExit) as cm:
+                main()
+            self.assertEqual(cm.exception.code, 2)
+            env.create_builder.assert_not_called()
 
     def test_host_argument(self):
         """Test that --host argument works."""
@@ -272,7 +331,8 @@ class TestArguments(unittest.TestCase):
             self.assertEqual(call_args[0][0], "/usr/bin/arm-zephyr-eabi-")  # gcc_base_filename
             self.assertEqual(call_args[1]["elf_file"], "/build/zephyr/zephyr.elf")
             self.assertEqual(call_args[1]["src_root"], "/zephyr")
-            self.assertEqual(call_args[1]["su_dir"], "/build")
+            self.assertEqual(call_args[1]["build_dir"], "/build")
+            self.assertFalse(call_args[1]["calls_from_ci"])
 
             # Check app.run arguments
             env.app.run.assert_called_once()
@@ -350,6 +410,24 @@ class TestConfigFile(unittest.TestCase):
                 main()
                 env.app.run.assert_called_once()
                 self.assertEqual(env.app.run.call_args[1]["port"], 9999)
+        finally:
+            os.unlink(config_path)
+
+    def test_calls_from_ci_via_config_file(self):
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".yaml", delete=False) as f:
+            f.write(
+                "gcc_tools_base: /cfg/gcc\n"
+                "elf_file: /cfg/file.elf\n"
+                "build_dir: /cfg/build\n"
+                "calls_from_ci: true\n"
+            )
+            config_path = f.name
+        try:
+            with self._patched_main(["puncover", "-c", config_path]) as env:
+                main()
+                call_args = env.create_builder.call_args
+                self.assertEqual(call_args[1]["build_dir"], "/cfg/build")
+                self.assertTrue(call_args[1]["calls_from_ci"])
         finally:
             os.unlink(config_path)
 

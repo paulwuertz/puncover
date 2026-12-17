@@ -485,16 +485,170 @@ class Collector:
         self.add_function_call_from_assembly_line(function, line)
         self.annotate_indirect_call(function, line)
 
-    def enhance_call_tree(self):
+    def get_szuncover_functions(self, build_dir):
+        """Extract function callgraph and stack usage data from GCC .ci files via szuncover."""
+        try:
+            from szuncover.config import SZuncoverConfig
+            from szuncover.report import build_json_tag_entry
+            from szuncover.szuncover import get_report_and_fnmap_from_build_dir
+        except ImportError as exc:
+            raise RuntimeError(
+                "The 'szuncover' package (>=0.1.5) is required when using --calls-from-ci "
+                "(requires Python >= 3.12)."
+            ) from exc
+
+        sz_config = SZuncoverConfig(threads=[], dynamic_calls=[])
+        sz_report, _edges = get_report_and_fnmap_from_build_dir(str(build_dir), sz_config)
+        report_entry = build_json_tag_entry(sz_report)
+        return report_entry.get("functions", [])
+
+    def _build_function_lookup_tables(self):
+        by_name = {}
+        by_display_name = {}
+        by_simplified_name = {}
+
+        for sym in self.all_functions():
+            name = sym.get(NAME)
+            if name:
+                by_name.setdefault(name, []).append(sym)
+                if "." in name and "(" not in name:
+                    base_name = name.split(".", 1)[0]
+                    if base_name != name:
+                        by_name.setdefault(base_name, []).append(sym)
+
+            display_name = sym.get(DISPLAY_NAME)
+            if display_name:
+                by_display_name.setdefault(display_name, []).append(sym)
+                simplified = self.display_name_simplified(display_name)
+                if simplified:
+                    by_simplified_name.setdefault(simplified, []).append(sym)
+
+        return by_name, by_display_name, by_simplified_name
+
+    @staticmethod
+    def _disambiguate_function_candidates(candidates, sz_fn):
+        if len(candidates) == 1:
+            return candidates[0]
+
+        sz_file = sz_fn.get("file")
+        if sz_file:
+            sz_base_file = pathlib.PurePath(sz_file).name
+            file_matches = [c for c in candidates if c.get(BASE_FILE) == sz_base_file]
+            if len(file_matches) == 1:
+                return file_matches[0]
+            if file_matches:
+                candidates = file_matches
+
+        sz_line = sz_fn.get("line")
+        if isinstance(sz_line, int):
+            line_matches = [c for c in candidates if c.get(LINE) == sz_line]
+            if len(line_matches) == 1:
+                return line_matches[0]
+            if line_matches:
+                candidates = line_matches
+        # TODO report ambiguity
+        return candidates[0]
+
+    def _match_szuncover_function(self, sz_fn, by_name, by_display_name, by_simplified_name):
+        raw_name = sz_fn.get("name")
+        if not raw_name:
+            return None
+
+        candidate_names = [raw_name]
+        stripped_name = raw_name
+        if ":" in stripped_name and "::" not in stripped_name:
+            stripped_name = stripped_name.rsplit(":", 1)[1]
+            if stripped_name and stripped_name not in candidate_names:
+                candidate_names.append(stripped_name)
+        if "." in stripped_name and "(" not in stripped_name:
+            no_suffix = stripped_name.split(".", 1)[0]
+            if no_suffix and no_suffix not in candidate_names:
+                candidate_names.append(no_suffix)
+
+        # TODO can cause partial matches and therby cause wrong mappings?
+        for name in candidate_names:
+            if name in by_name:
+                return self._disambiguate_function_candidates(by_name[name], sz_fn)
+
+        for name in candidate_names:
+            if name in by_display_name:
+                return self._disambiguate_function_candidates(by_display_name[name], sz_fn)
+
+        for name in candidate_names:
+            simplified = self.display_name_simplified(name)
+            if simplified in by_simplified_name:
+                return self._disambiguate_function_candidates(by_simplified_name[simplified], sz_fn)
+
+        return None
+
+    def merge_szuncover_functions(self, sz_functions):
+        """Merge function callgraph and stack data extracted by szuncover into puncover symbols."""
+        by_name, by_display_name, by_simplified_name = self._build_function_lookup_tables()
+        matched_by_ref = {}
+        matched_entries = []
+        unmatched_count = 0
+
+        for sz_fn in sz_functions:
+            sym = self._match_szuncover_function(
+                sz_fn, by_name, by_display_name, by_simplified_name
+            )
+            if sym is None:
+                unmatched_count += 1
+                continue
+
+            matched_entries.append((sz_fn, sym))
+            matched_by_ref[(sz_fn.get("name"), sz_fn.get("file"))] = sym
+
+            stack_size = sz_fn.get("stack_size")
+            if isinstance(stack_size, int) and not isinstance(stack_size, bool):
+                sym[STACK_SIZE] = stack_size
+
+            stack_qualifiers = sz_fn.get("stack_qualifiers")
+            if stack_qualifiers:
+                sym[STACK_QUALIFIERS] = stack_qualifiers
+
+            if sz_fn.get("performs_indirect_call"):
+                sym[PERFORMS_INDIRECT_CALL] = True
+
+        for sz_fn, caller_sym in matched_entries:
+            for call in sz_fn.get("callees", []):
+                if "to" in call:
+                    target = call["to"]
+                    callee_sym = None
+                    if isinstance(target, dict):
+                        callee_sym = matched_by_ref.get((target.get("name"), target.get("file")))
+                        if callee_sym is None:
+                            callee_sym = self._match_szuncover_function(
+                                target, by_name, by_display_name, by_simplified_name
+                            )
+                    # else: TODO should not happen from szuncover we only get fn-names+cu-file
+                    if callee_sym is not None:
+                        self.add_function_call(caller_sym, callee_sym)
+                elif call.get("dynamic"):
+                    caller_sym[PERFORMS_INDIRECT_CALL] = True
+
+        return {"matched": len(matched_entries), "unmatched": unmatched_count}
+
+    def enhance_call_tree_from_szuncover(self, build_dir):
+        print("parsing callgraph from .ci files starting at %s" % build_dir)
+        sz_functions = self.get_szuncover_functions(build_dir)
+        return self.merge_szuncover_functions(sz_functions)
+
+    def enhance_call_tree(self, build_dir=None, calls_from_ci=False):
         for f in self.all_functions():
             for k in [CALLERS, CALLEES]:
                 f[k] = f.get(k, [])
 
-        for f in self.all_functions():
-            if ASM in f:
-                [self.enhance_call_tree_from_assembly_line(f, line) for line in f[ASM]]
+        if calls_from_ci:
+            if not build_dir:
+                raise ValueError("build_dir is required when calls_from_ci is enabled")
+            self.enhance_call_tree_from_szuncover(build_dir)
+        else:
+            for f in self.all_functions():
+                if ASM in f:
+                    [self.enhance_call_tree_from_assembly_line(f, line) for line in f[ASM]]
 
-    def enhance(self, src_root):
+    def enhance(self, src_root, build_dir=None, calls_from_ci=False):
         self.normalize_files_paths(src_root)
         print("enhancing function sizes")
         self.enhance_function_size_from_assembly()
@@ -504,13 +658,13 @@ class Collector:
         self.enhance_file_elements()
         print("enhancing assembly")
         self.enhance_assembly()
+        print("unmangling c++ symbols")
+        self.unmangle_cpp_names()
         print("enhancing call tree")
-        self.enhance_call_tree()
+        self.enhance_call_tree(build_dir=build_dir, calls_from_ci=calls_from_ci)
         print("enhancing siblings")
         self.enhance_sibling_symbols()
         self.enhance_symbol_flags()
-        print("unmangling c++ symbols")
-        self.unmangle_cpp_names()
 
     #   98: a8a8a8a8  bl 98
     enhanced_assembly_line_pattern = re.compile(

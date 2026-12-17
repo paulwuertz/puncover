@@ -36,10 +36,18 @@ def get_default_port():
     return DEFAULT_PORT if not is_port_in_use(DEFAULT_PORT) else DEFAULT_PORT_FALLBACK
 
 
-def create_builder(gcc_base_filename, elf_file=None, su_dir=None, src_root=None):
+def create_builder(
+    gcc_base_filename, elf_file=None, build_dir=None, src_root=None, calls_from_ci=False
+):
     c = Collector(GCCTools(gcc_base_filename))
     if elf_file:
-        return ElfBuilder(c, src_root, elf_file, su_dir)
+        return ElfBuilder(
+            c,
+            src_root,
+            elf_file,
+            build_dir,
+            calls_from_ci=calls_from_ci,
+        )
     else:
         raise Exception("Unable to configure builder for collector")
 
@@ -100,6 +108,16 @@ def main():
     )
     parser.add_argument("--src_root", "--src-root", help="location of your sources")
     parser.add_argument("--build_dir", "--build-dir", help="location of your build output")
+    parser.add_argument(
+        "--calls-from-ci",
+        "--calls_from_ci",
+        action="store_true",
+        dest="calls_from_ci",
+        help=(
+            "extract function callgraph from GCC .ci files in --build-dir using szuncover "
+            "instead of objdump disassembly (requires --build-dir)"
+        ),
+    )
     parser.add_argument("--debug", action="store_true", help="enable Flask debugger")
     parser.add_argument(
         "--port",
@@ -173,6 +191,9 @@ def main():
     if not elf_file:
         parser.error("the following arguments are required: elf_file (positional or --elf_file)")
 
+    if args.calls_from_ci and not args.build_dir:
+        parser.error("--calls-from-ci requires --build-dir to be specified")
+
     if args.gcc_tools_base is None:
         print(
             "Unable to find gcc tools base dir (tried searching for 'arm-none-eabi-objdump' on PATH), please specify --gcc-tools-base"
@@ -180,7 +201,11 @@ def main():
         exit(1)
 
     builder = create_builder(
-        args.gcc_tools_base, elf_file=elf_file, src_root=args.src_root, su_dir=args.build_dir
+        args.gcc_tools_base,
+        elf_file=elf_file,
+        src_root=args.src_root,
+        build_dir=args.build_dir,
+        calls_from_ci=args.calls_from_ci,
     )
     builder.build_if_needed()
 
